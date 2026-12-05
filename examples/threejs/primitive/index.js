@@ -126,7 +126,7 @@ async function render() {
     meshOcta.rotation.y = rad;
     meshTorus.rotation.y = rad;
 
-    await renderer.renderAsync(scene, camera);
+    renderer.render(scene, camera);
 
     controls.update();
 }
