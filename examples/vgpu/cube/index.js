@@ -1,8 +1,9 @@
-import { draw, effect, frameLoop, geometry, init, sampler, surface, target } from "vgpu";
-import { group, perspectiveCamera } from "vgpu/scene";
+import { draw, frameLoop, geometry, init, surface } from "vgpu";
+import { group, perspective, viewMatrices } from "vgpu/scene";
+import { prepareShader } from "@vgpu/wgsl/prepare";
 
-// Pass 1: renders the cube into an offscreen target that owns the depth buffer.
-const cubeShader = `
+// Renderers take prepared shaders: prepareShader() reflects the WGSL once, up front.
+const cubeShader = prepareShader(`
 struct Camera {
     viewProjection : mat4x4<f32>,
 };
@@ -29,18 +30,7 @@ fn vs_main(@location(0) position : vec3<f32>, @location(1) color : vec4<f32>) ->
 fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
     return input.color;
 }
-`;
-
-// Pass 2: copies the offscreen color texture onto the canvas.
-const presentShader = `
-@group(0) @binding(0) var scene : texture_2d<f32>;
-@group(0) @binding(1) var sceneSampler : sampler;
-
-@fragment
-fn fs_main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
-    return textureSampleLevel(scene, sceneSampler, uv, 0.0);
-}
-`;
+`, "cube.wgsl");
 
 // 24 vertices (4 per face) with per-face colors
 const positions = new Float32Array([
@@ -80,18 +70,21 @@ async function main() {
     const canvas = document.querySelector("#c");
 
     const gpu = await init();
-    const canvasSurface = surface(gpu, canvas);
+    // The surface owns a depth buffer, so the cube is drawn straight onto the canvas.
+    const canvasSurface = surface(gpu, canvas, { depth: true });
 
-    // A surface has no depth buffer, so vgpu renders the scene into an offscreen
-    // target that has one and composites it onto the canvas as a full-screen effect.
-    const scene = target(gpu, { size: canvasSurface.size, depth: true });
-
-    const camera = perspectiveCamera({
-        fov: 45,
-        aspect: scene.size[0] / scene.size[1],
-        position: [0, 0, 3],
-        target: [0, 0, 0]
-    });
+    // The camera is plain state: a lens, a world pose and the matrices derived from them.
+    const lens = { fov: 45, near: 0.1, far: 100 };
+    const eye = group({ position: [0, 0, 3] });
+    eye.lookAt([0, 0, 0], [0, 1, 0]);
+    const pose = { position: Float32Array.from(eye.worldPosition), quaternion: Float32Array.from(eye.quaternion) };
+    const projection = new Float32Array(16);
+    const camera = { view: new Float32Array(16), viewProjection: new Float32Array(16) };
+    const updateCamera = (aspect) => {
+        perspective(lens, aspect, projection);
+        viewMatrices(pose, projection, camera);
+    };
+    updateCamera(canvasSurface.size[0] / canvasSurface.size[1]);
 
     // A scene node keeps the model matrix; set() marks it dirty and worldMatrix recomputes it.
     const spin = group();
@@ -114,17 +107,8 @@ async function main() {
         cull: "back"
     });
 
-    const present = effect(gpu, presentShader, {
-        set: {
-            scene,
-            sceneSampler: sampler(gpu, { minFilter: "linear", magFilter: "linear" })
-        }
-    });
-
     canvasSurface.onResize(({ width, height }) => {
-        scene.resize([width, height]);
-        camera.set({ aspect: width / height });
-        present.set({ scene });
+        updateCamera(width / height);
     });
 
     let rad = 0.0;
@@ -136,10 +120,9 @@ async function main() {
             model: { model: spin.worldMatrix }
         });
 
-        frame.pass({ target: scene, clear: [1.0, 1.0, 1.0, 1.0], clearDepth: 1 }, (pass) => {
+        frame.pass({ target: canvasSurface, clear: [1.0, 1.0, 1.0, 1.0], clearDepth: 1 }, (pass) => {
             pass.draw(cube);
         });
-        frame.pass(canvasSurface, present);
     });
 }
 

@@ -1,8 +1,9 @@
-import { draw, effect, frameLoop, geometry, init, sampler, surface, target } from "vgpu";
-import { cone, cylinder, disk, dodecahedron, group, octahedron, perspectiveCamera, plane, sphere, torus } from "vgpu/scene";
+import { draw, frameLoop, geometry, init, sampler, surface } from "vgpu";
+import { cone, cylinder, disk, dodecahedron, group, octahedron, perspective, plane, sphere, torus, viewMatrices } from "vgpu/scene";
+import { prepareShader } from "@vgpu/wgsl/prepare";
 
-// Pass 1: renders every primitive into an offscreen target that owns the depth buffer.
-const primitiveShader = `
+// Renderers take prepared shaders: prepareShader() reflects the WGSL once, up front.
+const primitiveShader = prepareShader(`
 struct Camera {
     viewProjection : mat4x4<f32>,
 };
@@ -32,18 +33,7 @@ fn vs_main(@location(0) position : vec3<f32>, @location(2) uv : vec2<f32>) -> Ve
 fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
     return textureSample(diffuse, diffuseSampler, input.uv);
 }
-`;
-
-// Pass 2: copies the offscreen color texture onto the canvas.
-const presentShader = `
-@group(0) @binding(0) var scene : texture_2d<f32>;
-@group(0) @binding(1) var sceneSampler : sampler;
-
-@fragment
-fn fs_main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
-    return textureSampleLevel(scene, sceneSampler, uv, 0.0);
-}
-`;
+`, "primitive.wgsl");
 
 // Decodes an image and uploads it into a texture vgpu can bind by name.
 async function createTextureFromImage(gpu, url) {
@@ -51,6 +41,7 @@ async function createTextureFromImage(gpu, url) {
     const bitmap = await createImageBitmap(await response.blob());
 
     const texture = gpu.device.createTexture({
+        kind: "2d",
         size: [bitmap.width, bitmap.height],
         format: "rgba8unorm",
         usage: ["texture_binding", "copy_dst", "render_attachment"]
@@ -130,18 +121,21 @@ async function main() {
     const canvas = document.querySelector("#c");
 
     const gpu = await init();
-    const canvasSurface = surface(gpu, canvas);
+    // The surface owns a depth buffer, so the scene is drawn straight onto the canvas.
+    const canvasSurface = surface(gpu, canvas, { depth: true });
 
-    // A surface has no depth buffer, so vgpu renders the scene into an offscreen
-    // target that has one and composites it onto the canvas as a full-screen effect.
-    const scene = target(gpu, { size: canvasSurface.size, depth: true });
-
-    const camera = perspectiveCamera({
-        fov: 45,
-        aspect: scene.size[0] / scene.size[1],
-        position: [0, 0, 6],
-        target: [0, 0, 0]
-    });
+    // The camera is plain state: a lens, a world pose and the matrices derived from them.
+    const lens = { fov: 45, near: 0.1, far: 100 };
+    const eye = group({ position: [0, 0, 6] });
+    eye.lookAt([0, 0, 0], [0, 1, 0]);
+    const pose = { position: Float32Array.from(eye.worldPosition), quaternion: Float32Array.from(eye.quaternion) };
+    const projection = new Float32Array(16);
+    const camera = { view: new Float32Array(16), viewProjection: new Float32Array(16) };
+    const updateCamera = (aspect) => {
+        perspective(lens, aspect, projection);
+        viewMatrices(pose, projection, camera);
+    };
+    updateCamera(canvasSurface.size[0] / canvasSurface.size[1]);
 
     const linear = sampler(gpu, { minFilter: "linear", magFilter: "linear" });
     const earth = await createTextureFromImage(gpu, "../../../assets/textures/earth.jpg");
@@ -163,17 +157,8 @@ async function main() {
         return { object, spin, node: tilt ?? spin };
     });
 
-    const present = effect(gpu, presentShader, {
-        set: {
-            scene,
-            sceneSampler: linear
-        }
-    });
-
     canvasSurface.onResize(({ width, height }) => {
-        scene.resize([width, height]);
-        camera.set({ aspect: width / height });
-        present.set({ scene });
+        updateCamera(width / height);
     });
 
     let rad = 0.0;
@@ -187,12 +172,11 @@ async function main() {
             });
         }
 
-        frame.pass({ target: scene, clear: [0.0, 0.0, 0.0, 1.0], clearDepth: 1 }, (pass) => {
+        frame.pass({ target: canvasSurface, clear: [0.0, 0.0, 0.0, 1.0], clearDepth: 1 }, (pass) => {
             for (const mesh of meshes) {
                 pass.draw(mesh.object);
             }
         });
-        frame.pass(canvasSurface, present);
     });
 }
 

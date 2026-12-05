@@ -1,7 +1,8 @@
-import { draw, effect, frameLoop, geometry, init, sampler, surface, target } from "vgpu";
+import { draw, frameLoop, geometry, init, surface } from "vgpu";
+import { prepareShader } from "@vgpu/wgsl/prepare";
 
-// Pass 1: renders the square into an offscreen target.
-const squareShader = `
+// Renderers take prepared shaders: prepareShader() reflects the WGSL once, up front.
+const squareShader = prepareShader(`
 struct VertexOutput {
     @builtin(position) position : vec4<f32>,
     @location(0) color : vec4<f32>,
@@ -19,18 +20,7 @@ fn vs_main(@location(0) position : vec3<f32>, @location(1) color : vec4<f32>) ->
 fn fs_main(input : VertexOutput) -> @location(0) vec4<f32> {
     return input.color;
 }
-`;
-
-// Pass 2: copies the offscreen color texture onto the canvas.
-const presentShader = `
-@group(0) @binding(0) var scene : texture_2d<f32>;
-@group(0) @binding(1) var sceneSampler : sampler;
-
-@fragment
-fn fs_main(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
-    return textureSampleLevel(scene, sceneSampler, uv, 0.0);
-}
-`;
+`, "square.wgsl");
 
 const positions = new Float32Array([
     -0.5,  0.5, 0.0, // v0
@@ -57,10 +47,6 @@ async function main() {
     const gpu = await init();
     const canvasSurface = surface(gpu, canvas);
 
-    // A surface has no depth buffer, so vgpu renders the scene into an offscreen
-    // target that has one and composites it onto the canvas as a full-screen effect.
-    const scene = target(gpu, { size: canvasSurface.size, depth: true });
-
     // One vertex buffer stream per attribute; names are matched against the vertex stage.
     const square = draw(gpu, {
         shader: squareShader,
@@ -79,23 +65,10 @@ async function main() {
         })
     });
 
-    const present = effect(gpu, presentShader, {
-        set: {
-            scene,
-            sceneSampler: sampler(gpu, { minFilter: "linear", magFilter: "linear" })
-        }
-    });
-
-    canvasSurface.onResize(({ width, height }) => {
-        scene.resize([width, height]);
-        present.set({ scene });
-    });
-
     frameLoop(gpu, (frame) => {
-        frame.pass({ target: scene, clear: [1.0, 1.0, 1.0, 1.0], clearDepth: 1 }, (pass) => {
+        frame.pass({ target: canvasSurface, clear: [1.0, 1.0, 1.0, 1.0] }, (pass) => {
             pass.draw(square);
         });
-        frame.pass(canvasSurface, present);
     });
 }
 
