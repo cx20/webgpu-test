@@ -186,10 +186,8 @@ async function main() {
 
         const aspect = canvas.width / canvas.height;
         const projection = mat4.perspective(Math.PI / 4, aspect, 0.1, 100);
-        // wgpu-matrix mat4.lookAt returns a camera (object-to-world) matrix,
-        // so invert it to get the view matrix.
-        const camera = mat4.lookAt([0, 0, 10], [0, 0, 0], [0, 1, 0]);
-        const view = mat4.inverse(camera);
+        // Since wgpu-matrix 2.x, mat4.lookAt returns a view matrix directly.
+        const view = mat4.lookAt([0, 0, 10], [0, 0, 0], [0, 1, 0]);
         const viewProjection = mat4.multiply(projection, view);
 
         const renderPassDescriptor = {
