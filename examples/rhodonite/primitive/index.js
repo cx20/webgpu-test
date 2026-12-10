@@ -4,7 +4,7 @@ const load = async function () {
     const c = document.getElementById('world');
 
     const engine = await Rn.Engine.init({
-      approach: Rn.ProcessApproach.WebGPU,
+      backend: Rn.RenderBackend.WebGPU,
       canvas: c,
     });
 
